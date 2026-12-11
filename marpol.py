@@ -17,7 +17,13 @@ def fmt(x): return f"{x:,.2f}" if en else f"{x:,.2f}".translate(str.maketrans(",
 def euro(x): return fmt(x)+" €"
 ROOT=Path(__file__).resolve().parent
 logo=ROOT/"mbblogo.svg"
-if logo.exists(): st.image(str(logo),width=260)
+if logo.exists():
+    # Streamlit 1.41 reads SVG paths using the OS default encoding.
+    # Pass UTF-8 SVG markup directly, without its XML declaration or DOCTYPE.
+    svg = logo.read_text(encoding="utf-8-sig")
+    start = svg.find("<svg")
+    if start >= 0:
+        st.image(svg[start:], width=260)
 st.title(tr("MARPOL 2.0 | Gemi Atık Alım Ücretleri","MARPOL 2.0 | Ship Waste Reception Fees"))
 st.caption(tr("Resmî Gazete 11.12.2026 / 33457 · Hesaplama aracı, fatura değildir.",
               "Official Gazette 11 Dec 2026 / 33457 · Estimate, not an invoice."))
@@ -142,7 +148,7 @@ with tariff_tab:
     for day_ in (CUTOFF,START):
         data=load_tariff(day_)
         st.subheader(data["effective"])
-        st.dataframe([{"GT max":b["max"] or "∞","Fixed / Sabit (€)":b["fee"],"I (m³)":b["allowance"]["oil"],"IV (m³)":b["allowance"]["water"],"V (m³)":b["allowance"]["garbage"]} for b in data["bands"]],hide_index=True,use_container_width=True)
+        st.dataframe([{"GT max":str(b["max"]) if b["max"] is not None else "∞","Fixed / Sabit (€)":b["fee"],"I (m³)":b["allowance"]["oil"],"IV (m³)":b["allowance"]["water"],"V (m³)":b["allowance"]["garbage"]} for b in data["bands"]],hide_index=True,use_container_width=True)
         st.table([{"Atık / Waste":waste[k],"EUR/m³":v} for k,v in data["rates"].items()])
         if "blue" in data: st.table([{"Atık / Waste":waste[k],"Ek/Annex 1(b) EUR/m³":v} for k,v in data["blue"].items()])
         st.markdown(f"[Resmî Gazete / Official Gazette]({data['source']})")

@@ -1,3 +1,4 @@
-streamlit
-pandas
-reportlab
+streamlit==1.41.1
+reportlab==4.2.5
+holidays==0.63
+tzdata==2025.2

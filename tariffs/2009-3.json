@@ -1,0 +1,97 @@
+{
+  "bands": [
+    {
+      "max": 1000,
+      "fee": 80,
+      "allowance": {
+        "oil": 1,
+        "water": 2,
+        "garbage": 1
+      }
+    },
+    {
+      "max": 5000,
+      "fee": 140,
+      "allowance": {
+        "oil": 3,
+        "water": 2,
+        "garbage": 1
+      }
+    },
+    {
+      "max": 10000,
+      "fee": 210,
+      "allowance": {
+        "oil": 4,
+        "water": 3,
+        "garbage": 2
+      }
+    },
+    {
+      "max": 15000,
+      "fee": 250,
+      "allowance": {
+        "oil": 5,
+        "water": 4,
+        "garbage": 2
+      }
+    },
+    {
+      "max": 20000,
+      "fee": 300,
+      "allowance": {
+        "oil": 6,
+        "water": 5,
+        "garbage": 2
+      }
+    },
+    {
+      "max": 25000,
+      "fee": 350,
+      "allowance": {
+        "oil": 7,
+        "water": 5,
+        "garbage": 3
+      }
+    },
+    {
+      "max": 35000,
+      "fee": 400,
+      "allowance": {
+        "oil": 8,
+        "water": 6,
+        "garbage": 3
+      }
+    },
+    {
+      "max": 60000,
+      "fee": 540,
+      "allowance": {
+        "oil": 10,
+        "water": 10,
+        "garbage": 4
+      }
+    },
+    {
+      "max": null,
+      "fee": 720,
+      "allowance": {
+        "oil": 13,
+        "water": 15,
+        "garbage": 5
+      }
+    }
+  ],
+  "rates": {
+    "slop": "1.5",
+    "ballast": "1.5",
+    "oil": "35",
+    "water": "15",
+    "garbage": "25"
+  },
+  "effective": "2010-01-01",
+  "offshore": "1.30",
+  "overtime": "1.25",
+  "delay": "40",
+  "source": "https://www.resmigazete.gov.tr/eskiler/2009/06/20090605-10.htm"
+}

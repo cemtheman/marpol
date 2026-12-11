@@ -1,0 +1,102 @@
+{
+  "bands": [
+    {
+      "max": 1000,
+      "fee": 120,
+      "allowance": {
+        "oil": 1,
+        "water": 2,
+        "garbage": 1
+      }
+    },
+    {
+      "max": 5000,
+      "fee": 210,
+      "allowance": {
+        "oil": 3,
+        "water": 2,
+        "garbage": 1
+      }
+    },
+    {
+      "max": 10000,
+      "fee": 315,
+      "allowance": {
+        "oil": 4,
+        "water": 3,
+        "garbage": 2
+      }
+    },
+    {
+      "max": 15000,
+      "fee": 375,
+      "allowance": {
+        "oil": 5,
+        "water": 4,
+        "garbage": 2
+      }
+    },
+    {
+      "max": 20000,
+      "fee": 450,
+      "allowance": {
+        "oil": 6,
+        "water": 5,
+        "garbage": 2
+      }
+    },
+    {
+      "max": 25000,
+      "fee": 560,
+      "allowance": {
+        "oil": 7,
+        "water": 5,
+        "garbage": 3
+      }
+    },
+    {
+      "max": 35000,
+      "fee": 600,
+      "allowance": {
+        "oil": 8,
+        "water": 6,
+        "garbage": 3
+      }
+    },
+    {
+      "max": 60000,
+      "fee": 810,
+      "allowance": {
+        "oil": 10,
+        "water": 10,
+        "garbage": 4
+      }
+    },
+    {
+      "max": null,
+      "fee": 1080,
+      "allowance": {
+        "oil": 13,
+        "water": 15,
+        "garbage": 5
+      }
+    }
+  ],
+  "rates": {
+    "slop": "10",
+    "ballast": "3",
+    "oil": "70",
+    "water": "30",
+    "garbage": "35"
+  },
+  "effective": "2026-12-11",
+  "blue": {
+    "oil": "22.75",
+    "water": "9.75",
+    "garbage": "16.25"
+  },
+  "offshore": "1.40",
+  "overtime": "1.25",
+  "delay": "60",
+  "source": "https://www.resmigazete.gov.tr/eskiler/2026/12/20261211-12-1.pdf"
+}

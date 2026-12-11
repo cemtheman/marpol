@@ -1,433 +1,219 @@
-import os
-import io
-import urllib.request
-import xml.etree.ElementTree as ET
-from datetime import datetime, time
+"""MARPOL 2.0 – waste fee calculator; retains original Streamlit entry point."""
+from datetime import date, datetime, time
+from decimal import Decimal
+from pathlib import Path
+from zoneinfo import ZoneInfo
 import streamlit as st
+from core.calculator import Request, calculate, CUTOFF, START, KEYS, LIMITS, money, load_tariff
+from core.holidays_tr import official_holiday
+from core.presentation import quantity, quantity_text
+from services.tcmb import fetch_rate
+from reports.pdf_generator import generate_pdf
 
-# ReportLab Kütüphaneleri (PDF Oluşturma)
-from reportlab.lib.pagesizes import A4
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib import colors
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.pdfbase.pdfmetrics import registerFontFamily
-
-# Sayfa Yapılandırması
-st.set_page_config(
-    page_title="Gemilerden Atık Alım Hizmeti Ücret Hesaplayıcı",
-    page_icon="🚢",
-    layout="wide"
-)
-
-# Özel CSS
-st.markdown("""
-    <style>
-    .main { padding: 1.5rem; }
-    .stButton>button { width: 100%; background-color: #00407A; color: white; font-weight: bold; height: 48px; border-radius: 6px; }
-    .stDownloadButton>button { width: 100%; background-color: #28a745; color: white; font-weight: bold; height: 50px; border-radius: 6px; }
-    </style>
-""", unsafe_allow_html=True)
-
-# ---------------------------------------------------------
-# TÜRKÇE FONT KAYDI (UNICODE / UTF-8)
-# ---------------------------------------------------------
-
-@st.cache_resource
-def setup_turkish_fonts():
-    """Streamlit Cloud ve tüm sunucularda %100 Türkçe destekli font yükler."""
-    reg_path = None
-    bold_path = None
-
-    # Linux / Streamlit Cloud Font Yolları
-    sys_reg = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-    sys_bold = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-
-    if os.path.exists(sys_reg) and os.path.exists(sys_bold):
-        reg_path = sys_reg
-        bold_path = sys_bold
-    elif os.path.exists("C:\\Windows\\Fonts\\arial.ttf"):
-        reg_path = "C:\\Windows\\Fonts\\arial.ttf"
-        bold_path = "C:\\Windows\\Fonts\\arialbd.ttf"
-    else:
-        # Sunucuda yoksa CDN üzerinden indir ve yerel klasöre kaydet
-        try:
-            url_reg = "https://cdn.jsdelivr.net/gh/dejavu-fonts/dejavu-fonts@master/ttf/DejaVuSans.ttf"
-            url_bold = "https://cdn.jsdelivr.net/gh/dejavu-fonts/dejavu-fonts@master/ttf/DejaVuSans-Bold.ttf"
-            
-            if not os.path.exists("DejaVuSans.ttf"):
-                req_reg = urllib.request.Request(url_reg, headers={'User-Agent': 'Mozilla/5.0'})
-                with urllib.request.urlopen(req_reg) as resp, open("DejaVuSans.ttf", "wb") as f:
-                    f.write(resp.read())
-            
-            if not os.path.exists("DejaVuSans-Bold.ttf"):
-                req_bold = urllib.request.Request(url_bold, headers={'User-Agent': 'Mozilla/5.0'})
-                with urllib.request.urlopen(req_bold) as resp, open("DejaVuSans-Bold.ttf", "wb") as f:
-                    f.write(resp.read())
-                    
-            reg_path = "DejaVuSans.ttf"
-            bold_path = "DejaVuSans-Bold.ttf"
-        except Exception:
-            pass
-
-    # Fontları ReportLab'e kaydet
-    if reg_path and os.path.exists(reg_path):
-        pdfmetrics.registerFont(TTFont('TRFont', reg_path))
-        if bold_path and os.path.exists(bold_path):
-            pdfmetrics.registerFont(TTFont('TRFont-Bold', bold_path))
-        else:
-            pdfmetrics.registerFont(TTFont('TRFont-Bold', reg_path))
-        
-        registerFontFamily('TRFont', normal='TRFont', bold='TRFont-Bold')
-        return 'TRFont', 'TRFont-Bold'
-    
-    return 'Helvetica', 'Helvetica-Bold'
-
-# ---------------------------------------------------------
-# YARDIMCI FONKSİYONLAR
-# ---------------------------------------------------------
-
-@st.cache_data(ttl=3600)
-def get_tcmb_eur_kuru():
-    """TCMB resmi sitesinden güncel EUR döviz satış kurunu çeker."""
+st.set_page_config(page_title="MARPOL 2.0",page_icon="🚢",layout="wide",initial_sidebar_state="collapsed")
+st.markdown("""<style>
+.block-container {max-width: 1200px; padding-top: 2.2rem; padding-bottom: 1.5rem;}
+[data-testid="stVerticalBlock"] {gap: .75rem;}
+[data-testid="stHeadingWithActionElements"] h1 {font-size: 1.75rem; line-height: 1.22; margin: 0;}
+[data-testid="stHeadingWithActionElements"] h3 {font-size: 1.05rem; margin: 0;}
+[data-testid="stMetricValue"] {font-size: 1.75rem;}
+[data-testid="stDownloadButton"] button {background: #00407a; color: white; border-color: #00407a;}
+[data-testid="stDownloadButton"] button:hover {background: #07558e; color: white;}
+</style>""",unsafe_allow_html=True)
+logo_col,lang_col=st.columns([4,1])
+with lang_col:
+    lang=st.radio("Dil / Language",["Türkçe","English"],horizontal=True,label_visibility="collapsed")
+en=lang=="English"
+def tr(a,b): return b if en else a
+def fmt(x): return f"{x:,.2f}" if en else f"{x:,.2f}".translate(str.maketrans(",.",".,"))
+def euro(x): return fmt(x)+" €"
+ROOT=Path(__file__).resolve().parent
+logo=ROOT/"mbblogo.svg"
+with logo_col:
+    if logo.exists():
+        svg=logo.read_text(encoding="utf-8-sig")
+        start=svg.find("<svg")
+        if start>=0:
+            st.image(svg[start:],width=400)
+st.title(tr("Gemilerden Atık Alım Hizmeti Ücret Hesaplayıcı","Ship Waste Reception Fee Calculator"))
+st.caption(tr("Resmî Gazete 11.12.2026 / 33457 · Hesaplama aracı, fatura değildir.",
+              "Official Gazette 11 Dec 2026 / 33457 · Estimate, not an invoice."))
+today=datetime.now(ZoneInfo("Europe/Istanbul")).date()
+tab,tariff_tab,compare=st.tabs([tr("Hesaplama","Calculator"),tr("Tarifeler / Tariffs","Tariffs / Tarifeler"),tr("Tarife analizi","Tariff analysis")])
+names={"normal":tr("Ticari / diğer","Commercial / other"),"public":tr("Kamu mülkiyetinde ticari olmayan devlet gemisi","Non-commercial state vessel in public ownership"),
+       "tanker":tr("Kabotaj tankeri","Cabotage tanker"),"cabotage":tr("Kabotaj diğer gemi","Other cabotage ship"),
+       "yacht":tr("Yat / tekne (en çok 12 yolcu)","Yacht / boat (max 12 passengers)"),
+       "tour":tr("Gezinti / tenezzüh teknesi","Excursion boat"),"scheduled":tr("Liman seferi, tarifeli ve düzenli hat izinli yolcu gemisi","Licensed scheduled port passenger vessel"),
+       "fishing":tr("Balıkçı teknesi (Ek-1b kapsamı teyitli)","Fishing boat (Annex 1b eligibility confirmed)"),
+       "small_transport":tr("Küçük ölçekli kıyı / ada yolcu taşıma (Ek-1b teyitli)","Small coastal / island passenger vessel (Annex 1b confirmed)")}
+waste={"slop":"Slop","ballast":tr("Kirli balast","Dirty ballast"),"oil":tr("Ek-I: Sintine, slaç, atık yağ","Annex I: Bilge, sludge, waste oil"),
+       "water":tr("Ek-IV: Evsel atık su","Annex IV: Sewage"),"garbage":tr("Ek-V: A/B/C/D/H (veya Ek-1b katı atık)","Annex V: A/B/C/D/H (or Annex 1b solid waste)")}
+@st.cache_data(ttl=3600,show_spinner=False)
+def quote(day):
     try:
-        url = "https://www.tcmb.gov.tr/kurlar/today.xml"
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=5) as response:
-            xml_data = response.read()
-        
-        root = ET.fromstring(xml_data)
-        for currency in root.findall('Currency'):
-            if currency.get('Kod') == 'EUR':
-                forex_selling = currency.find('ForexSelling').text
-                return float(forex_selling)
-    except Exception:
-        return 55.2385
+        return fetch_rate(day), None
+    except Exception as exc:
+        # Cache failures too, so adjusting quantities does not repeat network timeouts.
+        return None, type(exc).__name__
 
-def get_sabit_ucret_ve_haklar(grt):
-    """GRT'ye göre Sabit Ücret (€) ve Ücretsiz Atık Haklarını (m³) döndürür."""
-    if grt <= 1000:
-        return 80, 1, 2, 1
-    elif grt <= 5000:
-        return 140, 3, 2, 1
-    elif grt <= 10000:
-        return 210, 4, 3, 2
-    elif grt <= 15000:
-        return 250, 5, 4, 2
-    elif grt <= 20000:
-        return 300, 6, 5, 2
-    elif grt <= 25000:
-        return 350, 7, 5, 3
-    elif grt <= 35000:
-        return 400, 8, 6, 3
-    elif grt <= 60000:
-        return 540, 10, 10, 4
-    else:
-        return 720, 13, 15, 5
-
-def generate_pdf(detay_veri):
-    """Hesaplama özetini Türkçe karakter destekli resmi PDF dosyası olarak üretir."""
-    font_norm, font_bold = setup_turkish_fonts()
-    
-    buffer = io.BytesIO()
-    doc = SimpleDocTemplate(
-        buffer,
-        pagesize=A4,
-        rightMargin=36,
-        leftMargin=36,
-        topMargin=36,
-        bottomMargin=36
-    )
-
-    styles = getSampleStyleSheet()
-    mbb_blue = colors.HexColor('#00407A')
-    dark_text = colors.HexColor('#212529')
-
-    style_title = ParagraphStyle('DocTitle', parent=styles['Normal'], fontName=font_bold, fontSize=14, leading=18, textColor=mbb_blue)
-    style_subtitle = ParagraphStyle('DocSubTitle', parent=styles['Normal'], fontName=font_norm, fontSize=9, leading=12, textColor=colors.HexColor('#555555'))
-    style_bold = ParagraphStyle('BoldTxt', parent=styles['Normal'], fontName=font_bold, fontSize=9, leading=12, textColor=dark_text)
-    style_normal = ParagraphStyle('NormTxt', parent=styles['Normal'], fontName=font_norm, fontSize=9, leading=12, textColor=dark_text)
-
-    story = []
-
-    # Antet Başlığı
-    story.append(Paragraph("T.C. MUĞLA BÜYÜKŞEHİR BELEDİYESİ", style_title))
-    story.append(Paragraph("Gemilerden Atık Alım Hizmeti Ücret Hesaplama Fişi (Tebliğ No: 2009/3)", style_subtitle))
-    story.append(Spacer(1, 8))
-    story.append(HRFlowable(width="100%", thickness=1.5, color=mbb_blue, spaceBefore=0, spaceAfter=12))
-
-    # Gemi ve İşlem Bilgileri Tablosu
-    info_data = [
-        [Paragraph("<b>Gemi ve Sefer Parametreleri</b>", style_bold), Paragraph("", style_normal)],
-        [Paragraph("Gemi Tonajı (GRT):", style_normal), Paragraph(f"{detay_veri['grt']:,} GRT", style_bold)],
-        [Paragraph("Gemi Statüsü:", style_normal), Paragraph(detay_veri['gemi_turu_label'], style_normal)],
-        [Paragraph("İşlem Yeri / Durumu:", style_normal), Paragraph("Açıkta / Demir Alanında" if detay_veri['acikta_mi'] else "Liman İçi / Yanaşık", style_normal)],
-        [Paragraph("İşlem Tarihi ve Saati:", style_normal), Paragraph(f"{detay_veri['islem_tarihi']} - {detay_veri['islem_saati']}", style_normal)],
-        [Paragraph("Uygulanan EUR/TRY Kuru:", style_normal), Paragraph(f"{detay_veri['eur_try_kuru']:.4f} TL", style_bold)],
-    ]
-
-    t_info = Table(info_data, colWidths=[200, 322])
-    t_info.setStyle(TableStyle([
-        ('SPAN', (0,0), (1,0)),
-        ('BACKGROUND', (0,0), (1,0), colors.HexColor('#EBF3FA')),
-        ('BOTTOMPADDING', (0,0), (-1,-1), 4),
-        ('TOPPADDING', (0,0), (-1,-1), 4),
-        ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#DDDDDD')),
-    ]))
-    story.append(t_info)
-    story.append(Spacer(1, 10))
-
-    # Atık Miktarları ve Ücretsiz Hak Dökümü Tablosu
-    atik_data = [
-        [Paragraph("<b>Atık Türü</b>", style_bold), Paragraph("<b>Teslim Edilen</b>", style_bold), Paragraph("<b>Ücretsiz Hak</b>", style_bold), Paragraph("<b>Ücrete Tabi Miktar</b>", style_bold)],
-        [Paragraph("MARPOL EK-I (Sintine, Slaç, Yağ)", style_normal), Paragraph(f"{detay_veri['sintine_m3']} m³", style_normal), Paragraph(f"{detay_veri['ek1_hak']} m³", style_normal), Paragraph(f"{detay_veri['ucretli_ek1']:.2f} m³", style_bold)],
-        [Paragraph("MARPOL EK-IV (Pis Su)", style_normal), Paragraph(f"{detay_veri['pissu_m3']} m³", style_normal), Paragraph(f"{detay_veri['ek4_hak']} m³", style_normal), Paragraph(f"{detay_veri['ucretli_ek4']:.2f} m³", style_bold)],
-        [Paragraph("MARPOL EK-V (Evsel / Çöp)", style_normal), Paragraph(f"{detay_veri['evsel_m3']} m³", style_normal), Paragraph(f"{detay_veri['ek5_hak']} m³", style_normal), Paragraph(f"{detay_veri['ucretli_ek5']:.2f} m³", style_bold)],
-        [Paragraph("MARPOL EK-I (Slop / Kirli Balast)", style_normal), Paragraph(f"{detay_veri['slop_m3']} m³", style_normal), Paragraph("0 m³", style_normal), Paragraph(f"{detay_veri['ucretli_slop']:.2f} m³", style_bold)],
-    ]
-
-    t_atik = Table(atik_data, colWidths=[200, 100, 100, 122])
-    t_atik.setStyle(TableStyle([
-        ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#EBF3FA')),
-        ('BOTTOMPADDING', (0,0), (-1,-1), 4),
-        ('TOPPADDING', (0,0), (-1,-1), 4),
-        ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#DDDDDD')),
-    ]))
-    story.append(t_atik)
-    story.append(Spacer(1, 10))
-
-    # Ücret Özeti Tablosu (Tavan / Taban)
-    ucret_data = [
-        [Paragraph("<b>Ücret Bileşeni</b>", style_bold), Paragraph("<b>AZAMİ (TAVAN) ÜCRET</b>", style_bold), Paragraph("<b>ASGARİ (TABAN) ÜCRET</b>", style_bold)],
-        [Paragraph("Sabit Ücret:", style_normal), Paragraph(f"{detay_veri['sabit_ucret_eur']:,.2f} EUR", style_normal), Paragraph(f"{detay_veri['sabit_ucret_eur']:,.2f} EUR", style_normal)],
-        [Paragraph("Atık Alım Ücreti:", style_normal), Paragraph(f"{detay_veri['atik_ucreti_tavan_eur']:,.2f} EUR", style_normal), Paragraph(f"{detay_veri['atik_ucreti_taban_eur']:,.2f} EUR (%40 ind.)", style_normal)],
-        [Paragraph("<b>TOPLAM ÜCRET (EUR):</b>", style_bold), Paragraph(f"<b>{detay_veri['toplam_tavan_eur']:,.2f} EUR</b>", style_bold), Paragraph(f"<b>{detay_veri['toplam_taban_eur']:,.2f} EUR</b>", style_bold)],
-        [Paragraph("<b>TOPLAM ÜCRET (TRY):</b>", style_bold), Paragraph(f"<b>{detay_veri['toplam_tavan_tl']:,.2f} TL</b>", style_bold), Paragraph(f"<b>{detay_veri['toplam_taban_tl']:,.2f} TL</b>", style_bold)],
-    ]
-
-    t_ucret = Table(ucret_data, colWidths=[180, 171, 171])
-    t_ucret.setStyle(TableStyle([
-        ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#EBF3FA')),
-        ('BOTTOMPADDING', (0,0), (-1,-1), 5),
-        ('TOPPADDING', (0,0), (-1,-1), 5),
-        ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#DDDDDD')),
-        ('BACKGROUND', (1,3), (1,4), colors.HexColor('#FADBD8')),
-        ('BACKGROUND', (2,3), (2,4), colors.HexColor('#D4EFDF')),
-    ]))
-    story.append(t_ucret)
-    story.append(Spacer(1, 15))
-
-    # Not
-    story.append(Paragraph("<b>Yasal Not:</b> Hesaplama 2009/3 sayılı Tebliğ hükümlerine göre yapılarak bu rapor bilgilendirme amacıyla otomatik üretilmiştir. Resmi tahsilatlarda ilgili işletmenin tarifesi esastır.", style_subtitle))
-
-    doc.build(story)
-    buffer.seek(0)
-    return buffer
-
-# ---------------------------------------------------------
-# HEADER / LOGO ALANI
-# ---------------------------------------------------------
-
-logo_dosyasi = "mbblogo.svg"
-mbb_kurumsal_mavi = "#00407A"
-
-if os.path.exists(logo_dosyasi):
-    col_logo, col_title = st.columns([2, 4], gap="large")
-    with col_logo:
-        st.markdown("<div style='display: flex; align-items: center; height: 100%; margin-top: 10px;'>", unsafe_allow_html=True)
-        st.image(logo_dosyasi, width=500)
-        st.markdown("</div>", unsafe_allow_html=True)
-    with col_title:
-        st.markdown(f"<h1 style='color: {mbb_kurumsal_mavi}; margin-bottom: 0px; font-weight: 600;'>Gemilerden Atık Alım Hizmeti Ücret Hesaplayıcı</h1>", unsafe_allow_html=True)
-        st.markdown("<p style='font-size: 1.1rem; color: #4A5568; margin-top: 5px; font-weight: 400;'>Tebliğ No: 2009/3 Çerçevesinde Asgari ve Azami Fiyat Hesaplama Modülü</p>", unsafe_allow_html=True)
-else:
-    st.markdown(f"<h1 style='color: {mbb_kurumsal_mavi};'>🚢 Gemilerden Atık Alım Hizmeti Ücret Hesaplayıcı</h1>", unsafe_allow_html=True)
-    st.caption("Tebliğ No: 2009/3 Çerçevesinde Asgari ve Azami Fiyat Hesaplama Modülü")
-
-st.divider()
-
-# ---------------------------------------------------------
-# ARAYÜZ (GİRDİ ALANLARI)
-# ---------------------------------------------------------
-
-col_sol, col_sag = st.columns([1, 1], gap="large")
-
-gemi_turleri = [
-    ("normal", "Ticari / Diğer Gemiler"),
-    ("kamu_devlet", "Devlete Ait / Ticari Olmayan Hizmet Gemisi (Madde 4 - Muaf)"),
-    ("kabotaj_tanker", "Kabotaj Hattı Tanker (< 150 GRT)"),
-    ("kabotaj_diger", "Kabotaj Hattı Diğer Gemi (< 400 GRT)"),
-    ("yat_tekne", "Yat / Tekne (Max 12 Yolcu)")
-]
-
-with col_sol:
-    st.subheader("📋 Gemi ve Sefer Bilgileri")
-    grt = st.number_input("Gemi Tonajı (GRT)", min_value=1, value=150, step=100)
-    
-    gemi_turu_tuple = st.selectbox(
-        "Gemi Türü / Statüsü",
-        options=gemi_turleri,
-        format_func=lambda x: x[1]
-    )
-    gemi_turu = gemi_turu_tuple[0]
-    gemi_turu_label = gemi_turu_tuple[1]
-    
-    acikta_mi = st.checkbox("İşlem Açıkta/Demir Alanında mı Yapılıyor? (Madde 8)")
-    sabit_ucret_odendi_mi = st.checkbox("Sabit Ücret Daha Önce Başka Limanda Ödendi mi? (Madde 6)")
-    
-    st.subheader("📅 Tarih ve Mesai Bilgisi")
-    islem_tarihi = st.date_input("İşlem Tarihi", value=datetime.now())
-    islem_saati = st.time_input("İşlem Saati", value=time(10, 0))
-
-with col_sag:
-    st.subheader("🛢️ Verilecek Atık Miktarları (m³)")
-    slop_balast_m3 = st.number_input("MARPOL EK-I: Slop / Kirli Balast (m³)", min_value=0.0, value=0.0, step=0.5)
-    sintine_slac_yag_m3 = st.number_input("MARPOL EK-I: Sintine Suyu, Slaç, Atık Yağ (m³)", min_value=0.0, value=0.0, step=0.5)
-    ek4_pissu_m3 = st.number_input("MARPOL EK-IV: Pis Su (m³)", min_value=0.0, value=1.0, step=0.5)
-    ek5_evsel_m3 = st.number_input("MARPOL EK-V: Evsel / Katı Çöp (m³)", min_value=0.0, value=1.0, step=0.5)
-    
-    st.subheader("💶 Döviz Kuru")
-    otomatik_kur = get_tcmb_eur_kuru()
-    eur_try_kuru = st.number_input(
-        "EUR / TRY Kuru (TCMB Otomatik / Manuel Değiştirilebilir)", 
-        min_value=1.0, 
-        value=otomatik_kur, 
-        step=0.0001,
-        format="%.4f"
-    )
-
-# ---------------------------------------------------------
-# HESAPLAMA MOTORU
-# ---------------------------------------------------------
-
-sabit_ucret_eur, ek1_hak, ek4_hak, ek5_hak = get_sabit_ucret_ve_haklar(grt)
-
-if gemi_turu in ["kamu_devlet", "yat_tekne"] or sabit_ucret_odendi_mi:
-    sabit_ucret_eur = 0
-    ek1_hak = ek4_hak = ek5_hak = 0
-
-ucretli_slop = slop_balast_m3
-ucretli_ek1 = max(0.0, sintine_slac_yag_m3 - ek1_hak)
-ucretli_ek4 = max(0.0, ek4_pissu_m3 - ek4_hak)
-ucretli_ek5 = max(0.0, ek5_evsel_m3 - ek5_hak)
-
-if acikta_mi:
-    fiyat_slop = 5.0
-    fiyat_ek1 = 35.0 * 1.30
-    fiyat_ek4 = 15.0 * 1.30
-    fiyat_ek5 = 25.0 * 1.30
-else:
-    fiyat_slop = 1.5
-    fiyat_ek1 = 35.0
-    fiyat_ek4 = 15.0
-    fiyat_ek5 = 25.0
-
-if (gemi_turu == "kabotaj_tanker" and grt < 150) or (gemi_turu == "kabotaj_diger" and grt < 400):
-    fiyat_slop *= 0.75
-    fiyat_ek1 *= 0.75
-    fiyat_ek4 *= 0.75
-    fiyat_ek5 *= 0.75
-elif gemi_turu == "yat_tekne":
-    fiyat_slop *= 0.50
-    fiyat_ek1 *= 0.50
-    fiyat_ek4 *= 0.50
-    fiyat_ek5 *= 0.50
-
-atik_ucreti_tavan_eur = (
-    (ucretli_slop * fiyat_slop) +
-    (ucretli_ek1 * fiyat_ek1) +
-    (ucretli_ek4 * fiyat_ek4) +
-    (ucretli_ek5 * fiyat_ek5)
-)
-
-is_pazar = islem_tarihi.weekday() == 6
-is_mesai_disi = not (time(8, 0) <= islem_saati <= time(17, 0))
-
-if is_pazar or is_mesai_disi:
-    atik_ucreti_tavan_eur *= 1.25
-    mesai_zammi_var = True
-else:
-    mesai_zammi_var = False
-
-atik_ucreti_taban_eur = atik_ucreti_tavan_eur * 0.60
-
-toplam_tavan_eur = sabit_ucret_eur + atik_ucreti_tavan_eur
-toplam_taban_eur = sabit_ucret_eur + atik_ucreti_taban_eur
-
-toplam_tavan_tl = toplam_tavan_eur * eur_try_kuru
-toplam_taban_tl = toplam_taban_eur * eur_try_kuru
-
-# ---------------------------------------------------------
-# SONUÇ EKRANI
-# ---------------------------------------------------------
-
-st.divider()
-st.header("📊 Uygulanabilecek Ücret Sınırları")
-
-col1, col2 = st.columns(2)
-
-with col1:
-    st.markdown("### 🔴 AZAMİ (TAVAN) ÜCRET")
-    st.caption("Herhangi bir esnek indirim uygulanmamış üst sınır ücretidir.")
-    st.metric("Tavan Fiyat (€)", f"{toplam_tavan_eur:,.2f} €")
-    st.metric("Tavan Fiyat (₺)", f"{toplam_tavan_tl:,.2f} ₺")
-    st.write(f"*(Sabit Ücret: {sabit_ucret_eur:,.2f} € + Atık Ücreti: {atik_ucreti_tavan_eur:,.2f} €)*")
-
-with col2:
-    st.markdown("### 🟢 ASGARİ (TABAN) ÜCRET")
-    st.caption("Madde 13 uyarınca azami %40 indirim uygulanmış alt sınır ücretidir.")
-    st.metric("Taban Fiyat (€)", f"{toplam_taban_eur:,.2f} €")
-    st.metric("Taban Fiyat (₺)", f"{toplam_taban_tl:,.2f} ₺")
-    st.write(f"*(Sabit Ücret: {sabit_ucret_eur:,.2f} € + %40 İndirimli Atık Ücreti: {atik_ucreti_taban_eur:,.2f} €)*")
-
-if mesai_zammi_var:
-    st.warning("⚠️ İşlem saati mesai dışı / tatil gününe denk geldiği için atık ücretlerine %25 zam uygulanmıştır.")
-
-with st.expander("🔍 Detaylı Ücretsiz Hak ve Ücretlendirme Dökümü"):
-    st.write(f"- **MARPOL EK-I Ücretsiz Hak:** {ek1_hak} m³ | **Ücrete Tabi:** {ucretli_ek1:.2f} m³")
-    st.write(f"- **MARPOL EK-IV Ücretsiz Hak:** {ek4_hak} m³ | **Ücrete Tabi:** {ucretli_ek4:.2f} m³")
-    st.write(f"- **MARPOL EK-V Ücretsiz Hak:** {ek5_hak} m³ | **Ücrete Tabi:** {ucretli_ek5:.2f} m³")
-    st.write(f"- **Slop / Kirli Balast Ücretli Miktar:** {ucretli_slop:.2f} m³")
-
-# ---------------------------------------------------------
-# PDF İNDİRME BUTONU
-# ---------------------------------------------------------
-
-st.divider()
-
-detay_veri = {
-    'grt': grt,
-    'gemi_turu_label': gemi_turu_label,
-    'acikta_mi': acikta_mi,
-    'islem_tarihi': islem_tarihi.strftime('%d.%m.%Y'),
-    'islem_saati': islem_saati.strftime('%H:%M'),
-    'eur_try_kuru': eur_try_kuru,
-    'slop_m3': slop_balast_m3,
-    'sintine_m3': sintine_slac_yag_m3,
-    'pissu_m3': ek4_pissu_m3,
-    'evsel_m3': ek5_evsel_m3,
-    'ek1_hak': ek1_hak,
-    'ek4_hak': ek4_hak,
-    'ek5_hak': ek5_hak,
-    'ucretli_slop': ucretli_slop,
-    'ucretli_ek1': ucretli_ek1,
-    'ucretli_ek4': ucretli_ek4,
-    'ucretli_ek5': ucretli_ek5,
-    'sabit_ucret_eur': sabit_ucret_eur,
-    'atik_ucreti_tavan_eur': atik_ucreti_tavan_eur,
-    'atik_ucreti_taban_eur': atik_ucreti_taban_eur,
-    'toplam_tavan_eur': toplam_tavan_eur,
-    'toplam_taban_eur': toplam_taban_eur,
-    'toplam_tavan_tl': toplam_tavan_tl,
-    'toplam_taban_tl': toplam_taban_tl
-}
-
-pdf_buffer = generate_pdf(detay_veri)
-
-st.download_button(
-    label="📄 Hesaplama Çıktısını PDF Olarak İndir",
-    data=pdf_buffer,
-    file_name=f"MBB_Atik_Hesaplama_Fisi_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf",
-    mime="application/pdf"
-)
+with tab:
+    summary=st.container()
+    left,right=st.columns(2,gap="large")
+    with left:
+        st.subheader(tr("Gemi ve sefer bilgileri","Vessel and voyage"))
+        dcol,tcol=st.columns(2)
+        day=dcol.date_input(tr("Hizmet tarihi","Service date"),today,min_value=START)
+        modern=day>=CUTOFF
+        hour=tcol.time_input(tr("Hizmet saati","Service time"),time(10))
+        gt=int(st.number_input(tr("Gros tonaj (GT)","Gross tonnage (GT)"),min_value=0,max_value=1_000_000,value=1500,step=1))
+        choices=[k for k in names if modern or k not in ("tour","fishing","small_transport")]
+        vessel=st.selectbox(tr("Gemi statüsü","Vessel class"),choices,format_func=names.get)
+        reason_names={"first":tr("İlk atık teslimi","First reception"),"repeat":tr("Sabit ücret ödendi; tekrar / başka tesiste teslim","Fixed fee paid; repeat / other facility"),
+                      "return48":tr("Yurt dışından 48 saat içinde dönüş","Return from foreign port within 48 hours"),
+                      "transit":tr("Uğraksız sefer","Non-calling voyage"),"force":tr("Mücbir sebep; ilk limandan önce","Force majeure before first port")}
+        reason=st.selectbox(tr("Sefer durumu","Voyage status"),[k for k in reason_names if modern or k!="force"],format_func=reason_names.get)
+        loc_names={"alongside":tr("Yanaşık / liman içi","Alongside"),"technical":tr("Liman/platform teknik nedeni ile yanaşamıyor","Cannot berth due to port/platform technical reason"),"offshore":tr("Açıkta atık alımı","Offshore")}
+        loc=st.selectbox(tr("Hizmet yeri","Service location"),list(loc_names),format_func=loc_names.get)
+        try: holiday_default,holiday_name=official_holiday(day,hour)
+        except Exception:
+            holiday_default,holiday_name=False,""
+            st.warning(tr("Tatil takvimi doğrulanamadı; elle teyit edin.","Calendar unavailable; verify manually."))
+        holiday=holiday_default
+        if holiday_name: st.caption(holiday_name)
+        st.caption(tr("Tarife: ","Tariff: ")+("11.12.2026" if modern else "2009/3"))
+    with right:
+        st.subheader(tr("Atık miktarları (m³)","Waste quantities (m³)"))
+        blue=modern and ((vessel=="tanker" and gt<=150) or (vessel=="cabotage" and gt<400) or vessel in ("yacht","tour","scheduled","fishing","small_transport"))
+        q={k:quantity(st.number_input(waste[k],min_value=0.0,max_value=100000.0,step=.1,format="%.3f",key=f"qty-{k}-{blue}")) for k in KEYS if not blue or k not in ("slop","ballast")}
+        local23=False
+        if blue and vessel in ("fishing","small_transport"):
+            local23=True
+            st.info(tr("Ek-2/11: bu statüde %23 indirim zorunludur.","Annex 2/11: mandatory 23% reduction for this class."))
+        elif blue and vessel in ("tour","scheduled"):
+            local23=st.checkbox(tr("Ek-2/11 kapsamındaki %23 indirim şartları teyit edildi","Annex 2/11 mandatory 23% eligibility confirmed"))
+    with st.expander(tr("İsteğe bağlı ayrıntılar • İndirim, KDV, gemi kimliği, ödeme ve diğer ücretler","Optional details • Discount, VAT, vessel identity, payment and other fees")):
+        opt_left,opt_right=st.columns(2)
+        with opt_left:
+            ship=st.text_input(tr("Gemi adı (isteğe bağlı)","Vessel name (optional)"),max_chars=120)
+            ident=st.text_input(tr("IMO / kayıt no","IMO / registration"),max_chars=40)
+            holiday=st.checkbox(tr("Resmî tatil / yarım gün tatili","Official holiday / half-day"),value=holiday_default,key=f"holiday-{day}-{hour}")
+            discount=Decimal(0); water_disc=Decimal(0)
+            if blue:
+                water_disc=Decimal(st.slider(tr("Ek-IV isteğe bağlı indirim (%)","Annex IV optional discount (%)"),0,80,0))
+            else:
+                discount=Decimal(st.slider(tr("Atık birim ücretinde indirim (%)","Waste fee discount (%)"),0,40,0))
+            pay_day=st.date_input(tr("Ödeme tarihi","Payment date"),day,min_value=START,key=f"payment-{day}")
+            override=st.checkbox(tr("Kur bilgisini manuel gir","Enter exchange rate manually"),value=False)
+        with opt_right:
+            other=Decimal(str(st.number_input(tr("Tarife dışı atık için teyitli anlaşma bedeli (€)","Confirmed agreed fee for unlisted waste (€)"),min_value=0.,step=1.)))
+            mkts=Decimal(str(st.number_input(tr("TÜÇA MKTS teyitli bedeli (€)","Confirmed TÜÇA MKTS service fee (€)"),min_value=0.,step=1.))) if blue else Decimal(0)
+            delays={"slop":"Slop","ballast":waste["ballast"],"bilge":tr("Sintine","Bilge"),"sludge":tr("Slaç","Sludge"),"waste_oil":tr("Atık yağ","Waste oil"),"noxious":tr("Zehirli sıvı atık","Noxious liquid waste"),"water":waste["water"],"garbage":waste["garbage"],"annex6":"MARPOL VI"}
+            delay_type=st.selectbox(tr("Süreye tabi atık","Timed waste"),[k for k in LIMITS if modern or k!="annex6"],format_func=delays.get)
+            hours=Decimal(str(st.number_input(tr("Hizmet süresi (saat)","Service duration (hours)"),min_value=0.,step=.5)))
+            fault=st.selectbox(tr("Kusurlu taraf","Responsible party"),["none","vessel","provider"],format_func=lambda x:{"none":tr("Yok","None"),"vessel":tr("Gemi","Vessel"),"provider":tr("Atık alım yükümlüsü","Reception provider")}[x])
+            vat=Decimal(str(st.number_input(tr("Teyitli KDV oranı (%) — 0 ise hariç","Confirmed VAT (%) — 0 excludes VAT"),min_value=0.,max_value=100.,step=1.)))
+            st.caption(tr("KDV yalnız seçili hizmet + anlaşma bedeline uygulanır; MKTS ve tazminat ayrı değerlendirilir.","VAT applies only to selected service + agreed fee; assess MKTS and compensation separately."))
+    with st.container():
+        rate=None; rate_note=tr("Yalnız EUR","EUR only")
+        rate_display=""
+        if not override:
+            fx,fx_error=quote(pay_day)
+            if fx is not None:
+                rate=fx.value
+                rate_note=f"TCMB BanknoteSelling | {fx.day} | {fx.source}"
+                rate_display=f"TCMB · {fx.day:%d.%m.%Y} · 1 EUR = {quantity_text(fx.value, en, 4)} TL"
+                if not modern: st.warning(tr("Tarihsel işlem için geçerli kur türünü ayrıca teyit edin.","Verify historical applicable rate type separately."))
+            else:
+                st.warning(tr("Ödeme tarihine ait efektif satış kuru alınamadı. TL hesaplaması için teyitli kur girin veya yeniden sorgulayın.","Exact-date banknote selling rate unavailable. Enter a verified rate or retry."))
+                if st.button(tr("Kuru yeniden sorgula","Retry rate lookup")):
+                    quote.clear()
+                    st.rerun()
+        if override or rate is None:
+            manual=st.number_input("EUR/TRY",min_value=0.,value=0.,step=.0001,format="%.4f",key=f"manual-rate-{pay_day}")
+            source=st.text_input(tr("Kur tarihi ve dayanağı (zorunlu)","Rate date and source (required)"),max_chars=160,key=f"manual-source-{pay_day}")
+            if manual>0 and source.strip():
+                rate=Decimal(str(manual)); rate_note=tr("Manuel: ","Manual: ")+source
+                rate_display=tr("Manuel kur","Manual rate")+f" · 1 EUR = {quantity_text(rate,en,4)} TL"
+    if pay_day<day: st.warning(tr("Ödeme hizmetten önce: tarihleri ve uygulanacak tarifeyi teyit edin.","Payment precedes service: verify dates and applicable tariff."))
+    try:
+        request=Request(day,hour,gt,vessel,reason,loc,holiday,local23,q,other,mkts,delay_type,hours,fault,discount,water_disc,vat)
+        result=calculate(request)
+    except (ValueError,ArithmeticError) as exc:
+        st.error(str(exc)); result=None
+    if result:
+        with summary:
+            st.caption(tr("UYGULANABİLECEK ÜCRET SINIRLARI · KDV hariç","APPLICABLE FEE LIMITS · Excl. VAT")+((" | "+rate_display) if rate_display else ""))
+            lo,hi=st.columns(2)
+            for panel,label,amount,color in ((lo,tr("ASGARİ (TABAN)","MINIMUM"),result.lower,"#177346"),(hi,tr("AZAMİ (TAVAN)","MAXIMUM"),result.upper,"#00407A")):
+                primary=fmt(money(amount*rate))+" ₺" if rate is not None else euro(amount)
+                secondary=euro(amount) if rate is not None else tr("TL kuru bekleniyor","TRY rate unavailable")
+                panel.markdown(f"""<div style="background:#fff;border:1px solid #d4e0ea;border-left:5px solid {color};border-radius:9px;padding:12px 16px">
+                <div style="font-size:.8rem;font-weight:700;color:{color}">{label}</div>
+                <div style="font-size:1.85rem;line-height:1.25;color:#172c42;font-weight:700">{primary}</div>
+                <div style="font-size:.92rem;color:#526478">{secondary}</div></div>""",unsafe_allow_html=True)
+            if discount or water_disc or result.other or result.mkts or result.vat:
+                selected=euro(result.payable)+(f" / {fmt(money(result.payable*rate))} ₺" if rate is not None else "")
+                st.caption(tr("Seçilen toplam: ","Selected total: ")+selected)
+        if result.delay:
+            st.warning(tr("Ayrı gecikme tazminatı: ","Separate delay compensation: ")+euro(result.delay))
+        columns=[tr("Atık","Waste"),"m³",tr("Dahil","Included"),tr("Ücretli","Billable"),"€/m³",tr("Katsayı","Factor"),tr("Tavan €","Max €"),tr("Seçilen €","Selected €")]
+        rows=[[waste[x.key],quantity_text(x.quantity,en),quantity_text(x.allowance,en),quantity_text(x.billable,en),fmt(x.base_rate),quantity_text(x.factor,en,4),fmt(x.upper),fmt(x.selected)] for x in result.lines if x.quantity or x.allowance]
+        totals=[[tr("Ücret bileşeni","Fee component"),tr("ASGARİ","MINIMUM"),tr("AZAMİ","MAXIMUM")],
+                [tr("Sabit ücret","Fixed fee"),euro(result.fixed),euro(result.fixed)],
+                [tr("Atık alım ücreti","Waste fee"),euro(result.lower-result.fixed),euro(result.upper-result.fixed)],
+                [tr("Toplam hizmet (EUR)","Service total (EUR)"),euro(result.lower),euro(result.upper)]]
+        if rate is not None:
+            totals.append([tr("Toplam hizmet (TL)","Service total (TRY)"),fmt(money(result.lower*rate))+" ₺",fmt(money(result.upper*rate))+" ₺"])
+        if discount or water_disc or result.other or result.mkts or result.vat:
+            totals.append([tr("Seçilen hizmet","Selected service"),"",euro(result.selected)])
+        for label,value in ((tr("Mutabakat","Agreed fee"),result.other),("MKTS",result.mkts),("KDV / VAT",result.vat)):
+            if value: totals.append([label,"",euro(value)])
+        if result.other or result.mkts or result.vat:
+            totals.append([tr("Seçilen genel toplam","Selected total"),"",euro(result.payable)+(f" / {fmt(money(result.payable*rate))} ₺" if rate is not None else "")])
+        if result.delay:
+            party=tr("Gemi kusuru","Vessel fault") if result.delay_direction=="vessel" else tr("Hizmet sağlayıcı kusuru","Provider fault")
+            totals.append([tr("Ayrı tazminat","Separate compensation")+" · "+party,"",euro(result.delay)])
+        notes=list(result.references)+list(result.warnings)+[tr("Bilgilendirme amaçlıdır; işletme tarifesi, mevzuat ve vergi durumu teyit edilmelidir.","Estimate only; verify operator tariff, applicable law and tax status."),
+              tr("Tebliğ Ek-2/16–20: muaf limanlarda anlaşmalı yükümlü; ayrılmadan ödeme; banka/MKTS usulü.","Annex 2/16–20: contracted provider at exempt ports; payment before departure; bank/MKTS process.") if modern else "2009/3"]
+        for note in result.warnings: st.warning(note)
+        yes_no=lambda v:tr("Evet","Yes") if v else tr("Hayır","No")
+        meta=[[tr("Gemi ve işlem bilgileri","Vessel and service"),tr("Değer","Value")],
+              ["GT",gt],[tr("Statü / sefer","Class / voyage"),names[vessel]+" / "+reason_names[reason]],
+              [tr("Hizmet","Service"),f"{day:%d.%m.%Y} {hour:%H:%M} · {loc_names[loc]}"],
+              [tr("Resmî tatil","Official holiday"),yes_no(holiday)],
+              [tr("Tarife","Tariff"),result.tariff+" · Ek/Annex "+result.schedule],
+              [tr("Ödeme tarihi / kur","Payment date / rate"),f"{pay_day:%d.%m.%Y} · "+(rate_display or tr("Kur alınamadı","Rate unavailable"))]]
+        if ship.strip() or ident.strip(): meta.insert(1,[tr("Gemi","Vessel"),(ship+" "+ident).strip()])
+        if discount or water_disc or local23:
+            meta.append([tr("İndirim","Discount")," · ".join(x for x in (f"Ek/Annex 1(a): %{discount}" if discount else "",f"Ek/Annex IV: %{water_disc}" if water_disc else "",tr("Yerel indirim: %23","Local discount: 23%") if local23 else "") if x)])
+        if rate is not None:
+            notes.append(tr("Kur dayanağı: ","Rate source: ")+rate_note)
+        with st.expander(tr("Ayrıntılı hesaplama dökümü","Detailed calculation")):
+            if rows: st.dataframe([dict(zip(columns,row)) for row in rows],use_container_width=True,hide_index=True)
+            st.table([dict(zip(totals[0],x)) for x in totals[1:]])
+            st.caption(" · ".join(result.references))
+        try:
+            pdf=generate_pdf(tr("Atık alım hesaplama fişi","Waste fee calculation sheet"),meta,[columns]+rows,totals,notes)
+            st.download_button(tr("PDF hesaplama fişini indir","Download PDF calculation sheet"),pdf,file_name=f"MARPOL_{day}.pdf",mime="application/pdf",type="primary",use_container_width=True)
+        except Exception as exc:
+            st.error(tr("PDF oluşturulamadı: ","PDF generation failed: ")+str(exc))
+with tariff_tab:
+    for day_ in (CUTOFF,START):
+        data=load_tariff(day_)
+        st.subheader(data["effective"])
+        st.dataframe([{"GT max":str(b["max"]) if b["max"] is not None else "∞","Fixed / Sabit (€)":b["fee"],"I (m³)":b["allowance"]["oil"],"IV (m³)":b["allowance"]["water"],"V (m³)":b["allowance"]["garbage"]} for b in data["bands"]],hide_index=True,use_container_width=True)
+        st.table([{"Atık / Waste":waste[k],"EUR/m³":v} for k,v in data["rates"].items()])
+        if "blue" in data: st.table([{"Atık / Waste":waste[k],"Ek/Annex 1(b) EUR/m³":v} for k,v in data["blue"].items()])
+        st.markdown(f"[Resmî Gazete / Official Gazette]({data['source']})")
+    st.caption(tr("Bunlar mevzuat üst sınırlarıdır, işletmenin yayımlanmış tarifesi değildir.","These are statutory ceilings, not a published operator tariff."))
+with compare:
+    st.caption(tr("Aynı GT ve atık miktarı ile ilk teslim, normal ticari gemi, yanaşık ve mesai içi. KDV hariç.","Same GT and quantities; first reception, normal commercial ship, alongside, business hours. Excludes VAT."))
+    cg=int(st.number_input("GT (analysis)",min_value=0,value=1500,step=1,key="cgt"))
+    cq={k:quantity(st.number_input(waste[k],min_value=0.,value=0.,step=.1,format="%.3f",key="c-"+k)) for k in KEYS}
+    old=calculate(Request(date(2026,12,10),time(10),cg,quantities=cq))
+    new=calculate(Request(CUTOFF,time(10),cg,quantities=cq))
+    st.table([{"Tarife / Tariff":r.tariff,"Min EUR":fmt(r.lower),"Max EUR":fmt(r.upper)} for r in (old,new)])
+    st.metric(tr("Azami fark","Ceiling difference"),euro(new.upper-old.upper))
+    count=int(st.number_input(tr("Yıllık eşdeğer işlem sayısı","Annual equivalent transactions"),min_value=0,value=1,step=1))
+    st.metric(tr("Yıllık azami senaryo farkı","Annual ceiling scenario difference"),euro((new.upper-old.upper)*count))
+    st.caption(tr("Tahmin senaryosu; gerçek gelir veya işletme tarifesi değildir.","Scenario only; not actual revenue or operator tariff."))

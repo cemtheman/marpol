@@ -12,7 +12,11 @@ from reports.pdf_generator import generate_pdf
 
 st.set_page_config(page_title="MARPOL 2.0",page_icon="🚢",layout="wide",initial_sidebar_state="collapsed")
 st.markdown("""<style>
-.block-container {max-width: 1200px; padding-top: 2.2rem; padding-bottom: 1.5rem;}
+/* Streamlit's fixed header overlays the main content unless it has clearance. */
+.block-container {max-width: 1200px; padding-top: 4.5rem; padding-bottom: 1.5rem;}
+@media (max-width: 640px) {
+    .block-container {padding-top: 4.75rem;}
+}
 [data-testid="stVerticalBlock"] {gap: .75rem;}
 [data-testid="stHeadingWithActionElements"] h1 {font-size: 1.75rem; line-height: 1.22; margin: 0;}
 [data-testid="stHeadingWithActionElements"] h3 {font-size: 1.05rem; margin: 0;}

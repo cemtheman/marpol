@@ -1,4 +1,5 @@
 """MARPOL 2.0 – waste fee calculator; retains original Streamlit entry point."""
+from base64 import b64encode
 from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
@@ -12,10 +13,18 @@ from reports.pdf_generator import generate_pdf
 
 st.set_page_config(page_title="MARPOL 2.0",page_icon="🚢",layout="wide",initial_sidebar_state="collapsed")
 st.markdown("""<style>
-/* Streamlit's fixed header overlays the main content unless it has clearance. */
-.block-container {max-width: 1200px; padding-top: 4.5rem; padding-bottom: 1.5rem;}
-@media (max-width: 640px) {
-    .block-container {padding-top: 4.75rem;}
+/* Use the stable Streamlit test ID, and override the responsive default. */
+[data-testid="stMainBlockContainer"], [data-testid="stAppViewBlockContainer"], .block-container {
+    max-width: 1200px;
+    padding-top: 4.5rem !important;
+    padding-bottom: 1.5rem;
+}
+.marpol-brand {padding: 6px 0; width: 100%; line-height: 0;}
+.marpol-brand img {display: block; width: 400px; max-width: 100%; height: auto; aspect-ratio: 8000 / 878.6; object-fit: contain;}
+@media (max-width: 768px) {
+    [data-testid="stMainBlockContainer"], [data-testid="stAppViewBlockContainer"], .block-container {
+        padding-top: 5.75rem !important;
+    }
 }
 [data-testid="stVerticalBlock"] {gap: .75rem;}
 [data-testid="stHeadingWithActionElements"] h1 {font-size: 1.75rem; line-height: 1.22; margin: 0;}
@@ -35,13 +44,17 @@ ROOT=Path(__file__).resolve().parent
 logo=ROOT/"mbblogo.svg"
 with logo_col:
     if logo.exists():
-        svg=logo.read_text(encoding="utf-8-sig")
-        start=svg.find("<svg")
-        if start>=0:
-            st.image(svg[start:],width=400)
+        # Render the original SVG in an explicitly sized responsive image.
+        # Avoid Streamlit's image wrapper and its SVG size normalization.
+        encoded=b64encode(logo.read_bytes()).decode("ascii")
+        st.markdown(
+            f'<div class="marpol-brand"><img src="data:image/svg+xml;base64,{encoded}" '
+            'width="400" height="44" alt="T.C. Muğla Büyükşehir Belediyesi"></div>',
+            unsafe_allow_html=True,
+        )
 st.title(tr("Gemilerden Atık Alım Hizmeti Ücret Hesaplayıcı","Ship Waste Reception Fee Calculator"))
-st.caption(tr("Resmî Gazete 11.12.2026 / 33457 · Hesaplama aracı, fatura değildir.",
-              "Official Gazette 11 Dec 2026 / 33457 · Estimate, not an invoice."))
+st.caption(tr("Resmî Gazete 11.12.2026 / 33457 · Hesaplama aracı, fatura değildir. · v2.0.1",
+              "Official Gazette 11 Dec 2026 / 33457 · Estimate, not an invoice. · v2.0.1"))
 today=datetime.now(ZoneInfo("Europe/Istanbul")).date()
 tab,tariff_tab,compare=st.tabs([tr("Hesaplama","Calculator"),tr("Tarifeler / Tariffs","Tariffs / Tarifeler"),tr("Tarife analizi","Tariff analysis")])
 names={"normal":tr("Ticari / diğer","Commercial / other"),"public":tr("Kamu mülkiyetinde ticari olmayan devlet gemisi","Non-commercial state vessel in public ownership"),

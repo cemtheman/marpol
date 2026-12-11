@@ -38,14 +38,20 @@ names={"normal":tr("Ticari / diğer","Commercial / other"),"public":tr("Kamu mü
 waste={"slop":"Slop","ballast":tr("Kirli balast","Dirty ballast"),"oil":tr("Ek-I: Sintine, slaç, atık yağ","Annex I: Bilge, sludge, waste oil"),
        "water":tr("Ek-IV: Evsel atık su","Annex IV: Sewage"),"garbage":tr("Ek-V: A/B/C/D/H (veya Ek-1b katı atık)","Annex V: A/B/C/D/H (or Annex 1b solid waste)")}
 @st.cache_data(ttl=3600,show_spinner=False)
-def quote(day): return fetch_rate(day)
+def quote(day):
+    try:
+        return fetch_rate(day), None
+    except Exception as exc:
+        # Cache failures too, so adjusting quantities does not repeat network timeouts.
+        return None, type(exc).__name__
 
 with tab:
     left,right=st.columns(2)
     with left:
         st.subheader(tr("Gemi ve sefer","Vessel and voyage"))
-        ship=st.text_input(tr("Gemi adı (isteğe bağlı)","Vessel name (optional)"),max_chars=120)
-        ident=st.text_input(tr("IMO / kayıt no (isteğe bağlı)","IMO / registration (optional)"),max_chars=40)
+        with st.expander(tr("Gemi kimliği (isteğe bağlı)","Vessel identity (optional)")):
+            ship=st.text_input(tr("Gemi adı","Vessel name"),max_chars=120)
+            ident=st.text_input(tr("IMO / kayıt no","IMO / registration"),max_chars=40)
         day=st.date_input(tr("Hizmet tarihi","Service date"),today,min_value=START)
         modern=day>=CUTOFF
         st.caption("2026-12-11" if modern else "2009/3 (2010-01-01)")
@@ -63,8 +69,10 @@ with tab:
         except Exception:
             holiday_default,holiday_name=False,""
             st.warning(tr("Tatil takvimi doğrulanamadı; elle teyit edin.","Calendar unavailable; verify manually."))
-        holiday=st.checkbox(tr("Resmî tatil / yarım gün tatili (teyit edin)","Official holiday / half-day (verify)"),value=holiday_default,key=f"holiday-{day}-{hour}")
+        holiday=holiday_default
         if holiday_name: st.caption(holiday_name)
+        with st.expander(tr("Tatil durumunu değiştir","Override holiday status")):
+            holiday=st.checkbox(tr("Resmî tatil / yarım gün tatili (teyit edin)","Official holiday / half-day (verify)"),value=holiday_default,key=f"holiday-{day}-{hour}")
     with right:
         st.subheader(tr("Atık miktarları (m³)","Waste quantities (m³)"))
         blue=modern and ((vessel=="tanker" and gt<=150) or (vessel=="cabotage" and gt<400) or vessel in ("yacht","tour","scheduled","fishing","small_transport"))
@@ -89,19 +97,25 @@ with tab:
             fault=st.selectbox(tr("Kusurlu taraf","Responsible party"),["none","vessel","provider"],format_func=lambda x:{"none":tr("Yok","None"),"vessel":tr("Gemi","Vessel"),"provider":tr("Atık alım yükümlüsü","Reception provider")}[x])
             vat=Decimal(str(st.number_input(tr("Teyitli KDV oranı (%) — 0 ise hariç","Confirmed VAT (%) — 0 excludes VAT"),min_value=0.,max_value=100.,step=1.)))
             st.caption(tr("KDV yalnız seçili hizmet + anlaşma bedeline uygulanır; MKTS ve tazminat ayrı değerlendirilir.","VAT applies only to selected service + agreed fee; assess MKTS and compensation separately."))
+        st.subheader(tr("Döviz kuru","Exchange rate"))
         pay_day=st.date_input(tr("Ödeme tarihi","Payment date"),today,min_value=START)
-        mode=st.radio(tr("Kur kaynağı","Rate source"),[tr("Yalnız EUR","EUR only"),"TCMB",tr("Manuel (teyitli)","Manual (verified)")],horizontal=True)
         rate=None; rate_note=tr("Yalnız EUR","EUR only")
-        if mode=="TCMB":
-            try:
+        override=st.checkbox(tr("Kur bilgisini manuel gir","Enter exchange rate manually"),value=False)
+        if not override:
+            fx,fx_error=quote(pay_day)
+            if fx is not None:
+                rate=fx.value
+                rate_note=f"TCMB BanknoteSelling | {fx.day} | {fx.source}"
+                st.success(f"TCMB · {fx.day:%d.%m.%Y} · 1 EUR = {fx.value} TRY")
                 if not modern: st.warning(tr("Tarihsel işlem için geçerli kur türünü ayrıca teyit edin.","Verify historical applicable rate type separately."))
-                fx=quote(pay_day); rate=fx.value; rate_note=f"TCMB BanknoteSelling | {fx.day} | {fx.source}"
-                st.info(f"{fx.day} · EUR/TRY {fx.value}")
-            except Exception:
-                st.warning(tr("Ödeme tarihine ait efektif satış kuru bulunamadı. Tatil/hafta sonu veya yayımlanmamış kur için geçerli kuru teyit edip manuel girin. TL üretilmedi.","Exact-date banknote selling rate unavailable. Verify applicable rate manually; TRY withheld."))
-        elif mode==tr("Manuel (teyitli)","Manual (verified)"):
-            manual=st.number_input("EUR/TRY",min_value=0.,value=0.,step=.0001,format="%.4f")
-            source=st.text_input(tr("Kur tarihi ve dayanağı (zorunlu)","Rate date and source (required)"),max_chars=160)
+            else:
+                st.warning(tr("Ödeme tarihine ait efektif satış kuru alınamadı. TL hesaplaması için teyitli kur girin veya yeniden sorgulayın.","Exact-date banknote selling rate unavailable. Enter a verified rate or retry."))
+                if st.button(tr("Kuru yeniden sorgula","Retry rate lookup")):
+                    quote.clear()
+                    st.rerun()
+        if override or rate is None:
+            manual=st.number_input("EUR/TRY",min_value=0.,value=0.,step=.0001,format="%.4f",key=f"manual-rate-{pay_day}")
+            source=st.text_input(tr("Kur tarihi ve dayanağı (zorunlu)","Rate date and source (required)"),max_chars=160,key=f"manual-source-{pay_day}")
             if manual>0 and source.strip():
                 rate=Decimal(str(manual)); rate_note=tr("Manuel: ","Manual: ")+source
     if pay_day<day: st.warning(tr("Ödeme hizmetten önce: tarihleri ve uygulanacak tarifeyi teyit edin.","Payment precedes service: verify dates and applicable tariff."))
@@ -116,19 +130,30 @@ with tab:
         a.metric(tr("Asgari tarife (KDV hariç)","Minimum tariff (excl. VAT)"),euro(result.lower))
         b.metric(tr("Azami tarife (KDV hariç)","Maximum tariff (excl. VAT)"),euro(result.upper))
         c.metric(tr("Seçilen hizmet tarifesi","Selected service tariff"),euro(result.selected))
-        st.metric(tr("Seçilen toplam (ayrı kalemler dahil)","Selected total (incl. separate items)"),euro(result.payable))
-        if rate: st.metric("TRY",fmt(money(result.payable*rate))+" ₺")
+        if rate is not None:
+            a.metric(tr("Asgari TL","Minimum TRY"),fmt(money(result.lower*rate))+" ₺")
+            b.metric(tr("Azami TL","Maximum TRY"),fmt(money(result.upper*rate))+" ₺")
+            c.metric(tr("Seçilen hizmet TL","Selected service TRY"),fmt(money(result.selected*rate))+" ₺")
+        if result.other or result.mkts or result.vat:
+            st.metric(tr("Seçilen toplam (ayrı kalemler dahil)","Selected total (incl. separate items)"),euro(result.payable))
+            if rate is not None: st.metric(tr("Toplam TL","Total TRY"),fmt(money(result.payable*rate))+" ₺")
         if result.delay:
             st.warning(tr("Ayrı gecikme tazminatı: ","Separate delay compensation: ")+euro(result.delay)+" | "+result.delay_direction)
         columns=[tr("Atık","Waste"),"m³",tr("Dahil","Included"),tr("Ücretli","Billable"),"€/m³",tr("Katsayı","Factor"),tr("Tavan €","Max €"),tr("Seçilen €","Selected €")]
         rows=[[waste[x.key],str(x.quantity),str(x.allowance),str(x.billable),str(x.base_rate),str(x.factor),fmt(x.upper),fmt(x.selected)] for x in result.lines if x.quantity or x.allowance]
         st.dataframe([dict(zip(columns,row)) for row in rows],use_container_width=True,hide_index=True)
-        totals=[[tr("Kalem","Item"),"EUR"],[tr("Sabit ücret","Fixed fee"),fmt(result.fixed)],
+        totals=[[tr("Kalem","Item"),tr("Tutar","Amount")],[tr("Sabit ücret","Fixed fee"),fmt(result.fixed)],
                 [tr("Asgari hizmet","Minimum service"),fmt(result.lower)],[tr("Azami hizmet","Maximum service"),fmt(result.upper)],
                 [tr("Seçilen hizmet","Selected service"),fmt(result.selected)],[tr("Anlaşma","Agreed fee"),fmt(result.other)],
                 ["MKTS",fmt(result.mkts)],["KDV / VAT",fmt(result.vat)],[tr("Toplam","Total"),fmt(result.payable)],
                 [tr("Ayrı tazminat","Separate compensation")+" ("+result.delay_direction+")",fmt(result.delay)]]
-        if rate: totals.append(["TRY",fmt(money(result.payable*rate))])
+        for item in totals[1:]:
+            item[1] += " €"
+        if rate is not None:
+            totals.extend([[tr("Asgari hizmet (TL)","Minimum service (TRY)"),fmt(money(result.lower*rate))+" ₺"],
+                           [tr("Azami hizmet (TL)","Maximum service (TRY)"),fmt(money(result.upper*rate))+" ₺"],
+                           [tr("Seçilen hizmet (TL)","Selected service (TRY)"),fmt(money(result.selected*rate))+" ₺"],
+                           [tr("Toplam (TL)","Total (TRY)"),fmt(money(result.payable*rate))+" ₺"]])
         st.table([dict(zip(totals[0],x)) for x in totals[1:]])
         notes=list(result.references)+list(result.warnings)+[tr("Bilgilendirme amaçlıdır; işletme tarifesi, mevzuat ve vergi durumu teyit edilmelidir.","Estimate only; verify operator tariff, applicable law and tax status."),
               tr("Tebliğ Ek-2/16–20: muaf limanlarda anlaşmalı yükümlü; ayrılmadan ödeme; banka/MKTS usulü.","Annex 2/16–20: contracted provider at exempt ports; payment before departure; bank/MKTS process.") if modern else "2009/3"]
@@ -139,11 +164,11 @@ with tab:
               [tr("Hizmet","Service"),f"{day} {hour:%H:%M} | {loc_names[loc]} | holiday={holiday}"],
               [tr("Tarife","Tariff"),result.tariff+" | "+result.schedule],[tr("Ödeme / kur","Payment / rate"),f"{pay_day} | {rate_note} | {rate or '-'}"],
               [tr("İndirimler","Discounts"),f"1(a)={discount}% | IV={water_disc}% | 23%={local23}"]]
-        if st.button(tr("PDF hazırla","Prepare PDF"),type="primary"):
-            try:
-                pdf=generate_pdf(tr("Atık alım hesaplama fişi","Waste fee calculation sheet"),meta,[columns]+rows,totals,notes)
-                st.download_button(tr("PDF indir","Download PDF"),pdf,file_name=f"MARPOL_{day}.pdf",mime="application/pdf")
-            except Exception as exc: st.error(tr("PDF oluşturulamadı: ","PDF generation failed: ")+str(exc))
+        try:
+            pdf=generate_pdf(tr("Atık alım hesaplama fişi","Waste fee calculation sheet"),meta,[columns]+rows,totals,notes)
+            st.download_button(tr("PDF hesaplama fişini indir","Download PDF calculation sheet"),pdf,file_name=f"MARPOL_{day}.pdf",mime="application/pdf",type="primary",use_container_width=True)
+        except Exception as exc:
+            st.error(tr("PDF oluşturulamadı: ","PDF generation failed: ")+str(exc))
 with tariff_tab:
     for day_ in (CUTOFF,START):
         data=load_tariff(day_)
